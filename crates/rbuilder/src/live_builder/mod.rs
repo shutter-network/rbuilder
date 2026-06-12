@@ -149,6 +149,14 @@ where
     pub order_journal_observer_factory: Box<dyn OrderJournalObserverFactory + Send + Sync>,
 
     pub mempool_detector: Arc<MempoolTxsDetector>,
+
+    /// Optional broadcast tap for `MevBoostSlotData`. When the mev-commit
+    /// integration is enabled, `Config::new_builder` installs a sender here
+    /// whose subscribers (e.g. `MevCommitService`) receive each slot's data
+    /// at the same moment the main building loop does. `None` means no
+    /// subscribers are interested.
+    pub mevcommit_slot_data_tx:
+        Option<tokio::sync::broadcast::Sender<payload_events::MevBoostSlotData>>,
 }
 
 impl<P> LiveBuilder<P>
@@ -269,6 +277,11 @@ where
 
         ready_to_build.store(true, Ordering::Relaxed);
         while let Some(payload) = payload_events_channel.recv().await {
+            if let Some(tx) = &self.mevcommit_slot_data_tx {
+                // No subscribers and lagged-receiver errors are both
+                // non-fatal: mev-commit is an optional sidecar consumer.
+                let _ = tx.send(payload.clone());
+            }
             let blocklist = self.blocklist_provider.get_blocklist()?;
             if blocklist.contains(&payload.fee_recipient()) {
                 warn!(

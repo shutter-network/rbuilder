@@ -628,6 +628,12 @@ pub struct RelaySubmitSinkFactory {
     /// We expect to get bids only for this specific relay sets.
     relay_sets: Vec<RelaySet>,
     submission_policy: Box<dyn RelaySubmissionPolicy>,
+    /// Optional pre-relay verify gate. Installed by the mev-commit
+    /// integration to suppress blocks that would violate an outstanding
+    /// preconfirmation commitment (slash protection). `None` for builds
+    /// without mev-commit, in which case `create_builder_sink` behaves
+    /// exactly as before.
+    commitment_gate: Option<Arc<dyn crate::mevcommit::verify_gate::CommitmentGate>>,
 }
 
 impl RelaySubmitSinkFactory {
@@ -642,7 +648,17 @@ impl RelaySubmitSinkFactory {
             relays,
             relay_sets,
             submission_policy,
+            commitment_gate: None,
         }
+    }
+
+    /// Install the mev-commit pre-relay verify gate. After this returns, every
+    /// `create_builder_sink` will wrap the resulting sink with the gate.
+    pub fn set_commitment_gate(
+        &mut self,
+        gate: Arc<dyn crate::mevcommit::verify_gate::CommitmentGate>,
+    ) {
+        self.commitment_gate = Some(gate);
     }
 
     /// Creates a run_submit_to_relays_job task per RelaySet and returns a RelaySetDispatcher that will submit the blocks to associated task.
@@ -706,7 +722,15 @@ impl RelaySubmitSinkFactory {
                 );
             }
         }
-        Box::new(RelaySetDispatcher::new(sinks))
+        let dispatcher: Box<dyn MultiRelayBlockBuildingSink> =
+            Box::new(RelaySetDispatcher::new(sinks));
+        match &self.commitment_gate {
+            Some(gate) => Box::new(crate::mevcommit::verify_gate::GatedRelaySink::new(
+                dispatcher,
+                gate.clone(),
+            )),
+            None => dispatcher,
+        }
     }
 }
 

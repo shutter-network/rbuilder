@@ -144,6 +144,11 @@ pub struct Config {
 
     #[serde(flatten)]
     pub true_block_value_bidding_service_config: TrueBlockValueBiddingServiceConfigToml,
+
+    /// mev-commit (primev) provider integration config. Optional — when
+    /// absent or `enabled = false`, the integration is dormant.
+    #[serde(default)]
+    pub mevcommit: crate::mevcommit::MevCommitConfig,
 }
 
 const DEFAULT_SLOT_DELTA_TO_START_BIDDING_MS: i64 = -8000;
@@ -530,7 +535,7 @@ impl LiveBuilderConfig for Config {
             create_wallet_balance_watcher(provider.clone(), &self.base_config).await?;
 
         let (
-            sink_factory,
+            mut sink_factory,
             slot_info_provider,
             adjustment_fee_payers,
             optimistic_v3_server_join_handle,
@@ -546,6 +551,29 @@ impl LiveBuilderConfig for Config {
         )
         .await?;
 
+        // Pre-build the mev-commit slot state if enabled, so we can install
+        // the pre-relay verify gate on `sink_factory` before it's consumed
+        // by `create_builder_from_sink`. The same slot state is later
+        // threaded into MevCommitService::start, so the gate and the
+        // bid-stream / rotation tasks share one source of truth.
+        let mevcommit_slot_state = if self.mevcommit.enabled {
+            let st = crate::mevcommit::slot_state::shared_empty();
+            if self.mevcommit.enable_verify_gate {
+                sink_factory.set_commitment_gate(Arc::new(crate::mevcommit::SlotStateGate::new(
+                    st.clone(),
+                )));
+            } else {
+                tracing::warn!(
+                    "mevcommit.enable_verify_gate = false — pre-relay slash protection is OFF. \
+                     Only safe for Shutter-only deployments without PositionConstraints; \
+                     plaintext bids or any explicit PositionConstraint can slash."
+                );
+            }
+            Some(st)
+        } else {
+            None
+        };
+
         let mut live_builder = create_builder_from_sink(
             &self.base_config,
             &self.l1_config,
@@ -557,13 +585,67 @@ impl LiveBuilderConfig for Config {
             abort_token.clone(),
         )
         .await?;
+        let builder_configs = self.live_builders()?;
         let builders = create_builders(
-            self.live_builders()?,
+            builder_configs.clone(),
             self.base_config.max_order_execution_duration_warning(),
         );
         if let Some(optimistic_v3_server_join_handle) = optimistic_v3_server_join_handle {
             live_builder.add_critical_task(optimistic_v3_server_join_handle);
         }
+        let builders = if let Some(slot_state) = mevcommit_slot_state {
+            // Broadcast capacity: small. Slot events fire roughly once per
+            // proposal; lagged receivers degrade gracefully (best-effort tap).
+            let (slot_tx, slot_rx) =
+                tokio::sync::broadcast::channel::<super::payload_events::MevBoostSlotData>(8);
+            live_builder.mevcommit_slot_data_tx = Some(slot_tx);
+            let runtime = crate::mevcommit::MevCommitService::new(self.mevcommit.clone()).start(
+                slot_state,
+                live_builder.global_cancellation.clone(),
+                slot_rx,
+            )?;
+            for handle in runtime.tasks {
+                live_builder.add_critical_task(handle);
+            }
+            // Wrap each builder with the preconf enforcer so build-time
+            // Shutter fetches happen for accepted commitments. The wrapper
+            // is a no-op when no commitments are accepted for the current
+            // block.
+            //
+            // ParallelBuilder is intentionally skipped: its multi-group
+            // scheduling doesn't yet thread preconf orders across groups,
+            // and the wrap would only partially honor the top-of-block
+            // invariant. See `mevcommit-integration-plan.md` §13. The
+            // verify gate still applies to its output, so any violation
+            // gets suppressed pre-relay.
+            let orderpool_sender = live_builder.orderpool_sender.clone();
+            let cfg = self.mevcommit.clone();
+            builders
+                .into_iter()
+                .zip(builder_configs.iter())
+                .map(|(inner, builder_cfg)| {
+                    if matches!(builder_cfg.builder, SpecificBuilderConfig::ParallelBuilder(_)) {
+                        warn!(
+                            builder_name = %builder_cfg.name,
+                            "ParallelBuilder is not wrapped by PreconfEnforcingAlgorithm in v1; \
+                             preconf orders may not be force-included or placed top-of-block for this builder. \
+                             The pre-relay verify gate will still suppress any violations."
+                        );
+                        inner
+                    } else {
+                        Arc::new(crate::mevcommit::PreconfEnforcingAlgorithm::new(
+                            inner,
+                            cfg.clone(),
+                            runtime.slot_state.clone(),
+                            runtime.shutter.clone(),
+                            orderpool_sender.clone(),
+                        )) as Arc<dyn BlockBuildingAlgorithm<P>>
+                    }
+                })
+                .collect()
+        } else {
+            builders
+        };
         Ok(live_builder.with_builders(builders))
     }
 
@@ -753,6 +835,7 @@ impl Default for Config {
             ],
             true_block_value_bidding_service_config:
                 TrueBlockValueBiddingServiceConfigToml::default(),
+            mevcommit: crate::mevcommit::MevCommitConfig::default(),
         }
     }
 }

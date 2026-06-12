@@ -100,6 +100,16 @@ impl<P: StateProviderFactory> UnfinishedBuiltBlocksInputFactory<P> {
         }
     }
 
+    /// Install the mev-commit pre-relay verify gate on the inner sink factory.
+    /// Every block produced by `create_sink` for the lifetime of this factory
+    /// will pass through the gate.
+    pub fn set_commitment_gate(
+        &mut self,
+        gate: Arc<dyn crate::mevcommit::verify_gate::CommitmentGate>,
+    ) {
+        self.block_sink_factory.set_commitment_gate(gate);
+    }
+
     pub fn create_sink(
         &mut self,
         slot_data: MevBoostSlotData,
