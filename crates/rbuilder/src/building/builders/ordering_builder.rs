@@ -412,7 +412,12 @@ impl OrderingBuilderContext {
                 &sim_order,
                 #[allow(clippy::result_large_err)]
                 &|sim_result| {
-                    if !sim_order.order.metadata().is_system {
+                    let meta = sim_order.order.metadata();
+                    // System orders and mev-commit preconfirmed txs bypass
+                    // the `simulation_too_low` profit filter — the former
+                    // are payouts, the latter must be included to avoid an
+                    // on-chain slash.
+                    if !meta.is_system && !meta.is_preconf {
                         simulation_too_low::<OrderPriorityType>(&sim_order.sim_value, sim_result)
                     } else {
                         Ok(())
