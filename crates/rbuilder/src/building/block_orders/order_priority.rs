@@ -228,6 +228,30 @@ impl OrderLengthThreeCmp {
     }
 }
 
+/// mev-commit preconf orders MUST come out of the priority queue first so
+/// the OrderingBuilder commits them before any other order. This honors the
+/// Shutter protocol invariant that decrypted txs occupy the top of the
+/// block — otherwise the builder could observe a decrypted tx and reorder
+/// other orders around it, undermining the anti-MEV property the bidder
+/// paid for.
+struct PreconfFirstCmp {}
+impl PreconfFirstCmp {
+    #[inline]
+    fn eq(a: &SimulatedOrder, b: &SimulatedOrder) -> bool {
+        a.order.metadata().is_preconf == b.order.metadata().is_preconf
+    }
+
+    #[inline]
+    fn cmp(a: &SimulatedOrder, b: &SimulatedOrder) -> Ordering {
+        // `true > false` ⇒ preconf orders are Greater ⇒ popped first by the
+        // max-heap priority queue.
+        a.order
+            .metadata()
+            .is_preconf
+            .cmp(&b.order.metadata().is_preconf)
+    }
+}
+
 /// Breaks ties deterministically if all other orderings gave the same result
 struct OrderIDCmp {}
 impl OrderIDCmp {
@@ -241,11 +265,15 @@ impl OrderIDCmp {
     }
 }
 
-create_order_priority!(OrderMevGasPricePriority((OrderMevGasPricePriorityCmp,uses_getter))<simulation_too_low_gas_price>);
-create_order_priority!(OrderMaxProfitPriority((OrderMaxProfitPriorityCmp,uses_getter))<simulation_too_low_profit>);
-create_order_priority!(OrderTypePriority((OrderTypeCmp,plain),(OrderMaxProfitPriorityCmp,uses_getter))<simulation_too_low_profit>);
-create_order_priority!(OrderLengthThreeMaxProfitPriority((OrderLengthThreeCmp,plain),(OrderMaxProfitPriorityCmp,uses_getter))<simulation_too_low_profit>);
-create_order_priority!(OrderLengthThreeMevGasPricePriority((OrderLengthThreeCmp,plain),(OrderMevGasPricePriorityCmp,uses_getter))<simulation_too_low_profit>);
+// PreconfFirstCmp is chained as the FIRST tier in every OrderPriority so
+// mev-commit preconfirmed orders always outrank non-preconf ones regardless
+// of which downstream priority strategy is configured. See PreconfFirstCmp
+// above for rationale.
+create_order_priority!(OrderMevGasPricePriority((PreconfFirstCmp,plain),(OrderMevGasPricePriorityCmp,uses_getter))<simulation_too_low_gas_price>);
+create_order_priority!(OrderMaxProfitPriority((PreconfFirstCmp,plain),(OrderMaxProfitPriorityCmp,uses_getter))<simulation_too_low_profit>);
+create_order_priority!(OrderTypePriority((PreconfFirstCmp,plain),(OrderTypeCmp,plain),(OrderMaxProfitPriorityCmp,uses_getter))<simulation_too_low_profit>);
+create_order_priority!(OrderLengthThreeMaxProfitPriority((PreconfFirstCmp,plain),(OrderLengthThreeCmp,plain),(OrderMaxProfitPriorityCmp,uses_getter))<simulation_too_low_profit>);
+create_order_priority!(OrderLengthThreeMevGasPricePriority((PreconfFirstCmp,plain),(OrderLengthThreeCmp,plain),(OrderMevGasPricePriorityCmp,uses_getter))<simulation_too_low_profit>);
 
 #[cfg(test)]
 mod test {
@@ -327,6 +355,25 @@ mod test {
         ) -> Arc<SimulatedOrder> {
             Arc::new(SimulatedOrder::new(
                 Arc::new(self.create_order(order_type)),
+                SimValue::new_test(U256::from(full_profit), U256::from(non_mempool_profit), gas),
+                None,
+            ))
+        }
+
+        /// Same as `create_sim_order` but stamps `is_preconf = true` on the
+        /// inner tx metadata. Only valid for `OrderType::MempoolTx` (preconfs
+        /// are always single-tx mempool orders in the Shutter v1 path).
+        fn create_preconf_sim_order(
+            &mut self,
+            full_profit: u64,
+            non_mempool_profit: u64,
+            gas: u64,
+        ) -> Arc<SimulatedOrder> {
+            let nonce = self.create_nonce();
+            let mut mempool_tx = self.data_gen.create_mempool_tx(nonce);
+            mempool_tx.tx_with_blobs.metadata.is_preconf = true;
+            Arc::new(SimulatedOrder::new(
+                Arc::new(rbuilder_primitives::Order::Tx(mempool_tx)),
                 SimValue::new_test(U256::from(full_profit), U256::from(non_mempool_profit), gas),
                 None,
             ))
@@ -511,6 +558,52 @@ mod test {
         assert_is_less::<OrderLengthThreeMevGasPricePriority<FullProfitInfoGetter>>(
             &sim_size_1_low,
             &sim_size_1_high,
+        );
+    }
+
+    /// is_preconf orders must outrank non-preconf regardless of profit. This
+    /// encodes the Shutter top-of-block protocol invariant — the priority
+    /// queue must pop preconf orders first so the OrderingBuilder commits
+    /// them before any non-preconf order.
+    #[test]
+    fn preconf_outranks_high_profit_under_max_profit_priority() {
+        let mut ctx = TestContext::default();
+        let preconf_low_profit = ctx.create_preconf_sim_order(LOW_PROFIT, LOW_PROFIT, NORMAL_GAS);
+        let non_preconf_high_profit =
+            ctx.create_sim_order(HIGH_PROFIT, HIGH_PROFIT, NORMAL_GAS, OrderType::MempoolTx);
+        // non_preconf < preconf  ⇒  preconf pops first from the max-heap.
+        assert_is_less::<OrderMaxProfitPriority<FullProfitInfoGetter>>(
+            &non_preconf_high_profit,
+            &preconf_low_profit,
+        );
+    }
+
+    #[test]
+    fn preconf_outranks_high_gas_price_under_mev_gas_price_priority() {
+        let mut ctx = TestContext::default();
+        let preconf_low = ctx.create_preconf_sim_order(LOW_PROFIT, LOW_PROFIT, NORMAL_GAS);
+        let non_preconf_high_gas_price =
+            ctx.create_sim_order(LOW_PROFIT, LOW_PROFIT, SUPER_LOW_GAS, OrderType::MempoolTx);
+        assert_is_less::<OrderMevGasPricePriority<FullProfitInfoGetter>>(
+            &non_preconf_high_gas_price,
+            &preconf_low,
+        );
+    }
+
+    #[test]
+    fn preconf_outranks_bundle_under_order_type_priority() {
+        // Bundles normally outrank mempool txs; preconf must override that.
+        let mut ctx = TestContext::default();
+        let preconf_mempool = ctx.create_preconf_sim_order(LOW_PROFIT, LOW_PROFIT, NORMAL_GAS);
+        let non_preconf_bundle = ctx.create_sim_order(
+            HIGH_PROFIT,
+            HIGH_PROFIT,
+            NORMAL_GAS,
+            OrderType::BundleLength1,
+        );
+        assert_is_less::<OrderTypePriority<FullProfitInfoGetter>>(
+            &non_preconf_bundle,
+            &preconf_mempool,
         );
     }
 }

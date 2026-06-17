@@ -19,6 +19,7 @@ members = [
     "crates/rbuilder/src/test_utils",
     "crates/rbuilder/src/telemetry/metrics_macros",
     "crates/eth-sparse-mpt",
+    "crates/mevcommit-proto",
     "crates/sysperf",
     "crates/test-relay",
     "crates/bid-scraper",
@@ -175,6 +176,7 @@ proptest = "1.5"
 
 eth-sparse-mpt = { path = "crates/eth-sparse-mpt" }
 bid-scraper = { path = "crates/bid-scraper" }
+mevcommit-proto = { path = "crates/mevcommit-proto" }
 rbuilder = { path = "crates/rbuilder" }
 rbuilder-primitives = { path = "crates/rbuilder-primitives" }
 rbuilder-utils = { path = "crates/rbuilder-utils" }

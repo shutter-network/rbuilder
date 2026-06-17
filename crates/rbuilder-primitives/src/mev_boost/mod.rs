@@ -218,6 +218,15 @@ impl ValidatorPreferences {
             None
         }
     }
+
+    /// Returns true if the validator has opted into the Primev (mev-commit)
+    /// relay path. Returns false for any variant that doesn't carry the flag.
+    pub fn is_primev(&self) -> bool {
+        match self {
+            Self::Ultrasound(prefs) => prefs.is_primev(),
+            Self::Titan(_) => false,
+        }
+    }
 }
 
 /// Ultrasound validator preferences.
@@ -229,6 +238,12 @@ pub struct UltrasoundValidatorPreferences {
     is_mev_protect: bool,
     /// Flag indicating whether the validator is integrated with Primev.
     is_primev: bool,
+}
+
+impl UltrasoundValidatorPreferences {
+    pub fn is_primev(&self) -> bool {
+        self.is_primev
+    }
 }
 
 /// Titan validator preferences.

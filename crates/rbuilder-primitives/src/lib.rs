@@ -53,6 +53,12 @@ pub struct Metadata {
     pub refund_identity: Option<Address>,
     /// `RawBundle` field, round-tripped through `Bundle`. Not consumed by rbuilder.
     pub disable_cross_region_sharing: bool,
+    /// Marks a transaction the builder has committed to including via a
+    /// mev-commit preconfirmation. Block builders bypass the
+    /// `simulation_too_low` profit filter for these so an unprofitable but
+    /// committed tx still lands in the block — losing a bit of MEV is
+    /// strictly better than the slash for omitting it.
+    pub is_preconf: bool,
 }
 
 impl Default for Metadata {
@@ -74,6 +80,7 @@ impl Metadata {
             is_system: false,
             refund_identity: None,
             disable_cross_region_sharing: false,
+            is_preconf: false,
         }
     }
 
@@ -86,6 +93,12 @@ impl Metadata {
     /// Set the `is_system` flag.
     pub fn set_system(&mut self, is_system: bool) {
         self.is_system = is_system;
+    }
+
+    /// Set the `is_preconf` flag and return the metadata.
+    pub fn with_preconf(mut self, is_preconf: bool) -> Self {
+        self.is_preconf = is_preconf;
+        self
     }
 
     /// Set the refund identity and return the metadata.
@@ -110,7 +123,8 @@ impl InMemorySize for Metadata {
         mem::size_of::<time::OffsetDateTime>() + // received_at_timestamp
             mem::size_of::<Option<Address>>() + // refund_identity
             mem::size_of::<bool>() + // is_system
-            mem::size_of::<bool>() // disable_cross_region_sharing
+            mem::size_of::<bool>() + // disable_cross_region_sharing
+            mem::size_of::<bool>() // is_preconf
     }
 }
 

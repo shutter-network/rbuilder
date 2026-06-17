@@ -280,6 +280,8 @@ impl BaseConfig {
             order_journal_observer_factory: Box::new(NullOrderJournalObserverFactory {}),
 
             mempool_detector: Arc::new(MempoolTxsDetector::new()),
+
+            mevcommit_slot_data_tx: None,
         })
     }
 

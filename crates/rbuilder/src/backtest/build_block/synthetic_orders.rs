@@ -99,6 +99,7 @@ impl<ConfigType: LiveBuilderConfig> SyntheticOrdersSource<ConfigType> {
                     is_system: false,
                     refund_identity: None,
                     disable_cross_region_sharing: false,
+                    is_preconf: false,
                 },
                 dropping_tx_hashes: Default::default(),
                 refund: None,

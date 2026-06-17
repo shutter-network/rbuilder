@@ -7128,6 +7128,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mevcommit-proto"
+version = "0.1.0"
+dependencies = [
+ "prost 0.13.5",
+ "tonic 0.13.1",
+ "tonic-build",
+]
+
+[[package]]
 name = "mime"
 version = "0.3.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9502,6 +9511,7 @@ dependencies = [
  "mempool-dumpster",
  "metrics_macros",
  "mev-share-sse",
+ "mevcommit-proto",
  "mockall",
  "parking_lot",
  "priority-queue",

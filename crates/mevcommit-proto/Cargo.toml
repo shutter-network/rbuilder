@@ -1,0 +1,17 @@
+[package]
+name = "mevcommit-proto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+build = "build.rs"
+description = "Rust gRPC bindings generated from upstream mev-commit (primev) protos. Pinned to v1.3.0-rc1 via the vendor/mev-commit git submodule."
+
+[dependencies]
+tonic.workspace = true
+prost.workspace = true
+
+[build-dependencies]
+tonic-build = "0.13"
