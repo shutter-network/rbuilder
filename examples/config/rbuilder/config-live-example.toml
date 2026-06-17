@@ -92,3 +92,26 @@ name = "ultrasound-ws-us"
 ultrasound_url = "ws://relay-builders-us.ultrasound.money/ws/v1/top_bid"
 relay_name = "ultrasound-money-us"
 
+# ── mev-commit (primev) integration ─────────────────────────────────────────
+# Remove this section or set enabled = false to run without mev-commit.
+# When enabled = false (or the section is absent), rbuilder behaves identically
+# to the upstream Flashbots binary — no gRPC connection, no preconf state.
+#
+# Prerequisites:
+#   - mev-commit provider sidecar must be running and listening on provider_grpc_addr
+#   - Provider must be staked on-chain (minimum 10 ETH on testnet)
+#   - See deployment-migration-plan.md Phase 2 for sidecar setup steps
+[mevcommit]
+enabled = false                                       # set to true to activate
+# provider_grpc_addr depends on how the sidecar is deployed:
+#   Docker Compose (recommended): "http://mev-commit-provider:13524"  ← use service name
+#   Bare metal / same host:       "http://127.0.0.1:13524"
+provider_grpc_addr = "http://mev-commit-provider:13524"
+
+# Optional tuning (defaults shown — only override if needed):
+# shutter_fetch_timeout_ms = 2000      # timeout per GetDecryptedTransaction call
+# max_preconf_gas_fraction = 0.5       # max fraction of block gas reservable by preconfs
+# max_preconf_bids_per_slot = 20       # hard cap on accepted bids per slot
+# shutter_assumed_gas_per_bid = 200000 # conservative gas estimate per Shutterised bid
+# enable_verify_gate = true            # pre-relay slash protection — keep true in production
+

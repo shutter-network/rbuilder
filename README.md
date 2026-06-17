@@ -154,6 +154,69 @@ You can query the local relay for proposed blocks like this:
 curl http://localhost:5555/relay/v1/data/bidtraces/proposer_payload_delivered
 ```
 
+### mev-commit (primev) integration
+
+rbuilder can run as a mev-commit provider. A co-located mev-commit Go sidecar handles libp2p transport, NIKE decryption, deposit/signature verification, preconfirmation signing, and on-chain commitment storage; rbuilder owns the build-side business logic over gRPC. See `mevcommit-integration-plan.md` for the architecture.
+
+The Shutterised bid path is the current test target. Plaintext (RLP-in-bid) bids are not yet supported.
+
+**One-time setup** — the upstream protos are pulled in as a git submodule pinned to `v1.3.0-rc1`:
+
+```bash
+git submodule update --init --recursive
+```
+
+The repo also requires `cmake` (transitive dep). On macOS with Homebrew:
+
+```bash
+brew install cmake
+# cmake 4.x dropped compat with the cmake_minimum_required version that the
+# transitive `runng-sys` dep uses, so export this in your shell:
+export CMAKE_POLICY_VERSION_MINIMUM=3.5
+```
+
+**Sample config** — add the `[mevcommit]` section to your rbuilder TOML:
+
+```toml
+[mevcommit]
+enabled = true
+provider_grpc_addr = "http://127.0.0.1:13524"
+bid_eval_timeout_ms = 150          # currently unused; reserved for future async evaluator
+shutter_fetch_timeout_ms = 2000
+max_preconf_gas_fraction = 0.5
+max_preconf_bids_per_slot = 20
+shutter_assumed_gas_per_bid = 200000
+enable_verify_gate = true          # pre-relay slash-protection gate; only disable for Shutter-only deployments without PositionConstraints
+```
+
+The integration is fully dormant when `enabled = false` or the section is omitted.
+
+**Running** — start the mev-commit Go sidecar in provider mode (configured to point at the deployed Shutter sequencer), then start rbuilder. The bidirectional gRPC stream connects lazily; the sidecar can be unreachable at boot without blocking startup.
+
+**Smoke testing.** A manual harness is checked in at `scripts/mevcommit_smoke.sh` that drives the upstream `provideremulator` from the vendored mev-commit submodule. Two terminals:
+
+```bash
+# Terminal A: emulator on :13524
+./scripts/mevcommit_smoke.sh emulator
+
+# Terminal B: rbuilder pointing at it
+./scripts/mevcommit_smoke.sh rbuilder /path/to/config.toml
+```
+
+Run `./scripts/mevcommit_smoke.sh help` for the full procedure, including expected log lines and metric checks. This is not in CI — CI doesn't carry a sidecar process; the script is for manual validation against new mev-commit releases or before deployment cuts.
+
+**Operational metrics** (Prometheus):
+
+- Bid flow: `mevcommit_bids_received_total`, `mevcommit_bids_accepted_total`, `mevcommit_bids_rejected_total{reason}`
+- Slot state: `mevcommit_slot_preconf_count`, `mevcommit_slot_preconf_gas_reserved`
+- Shutter fetch (build-time): `mevcommit_shutter_fetch_success_total`, `mevcommit_shutter_fetch_failures_total{reason}`, `mevcommit_shutter_fetch_duration_seconds` (histogram)
+- Prefetch (background): `mevcommit_prefetch_success_total`, `mevcommit_prefetch_failure_total`, `mevcommit_prefetch_cache_hits_total`, `mevcommit_prefetch_cache_misses_total`
+- Latency: `mevcommit_bid_eval_duration_seconds` (histogram)
+- Transport: `mevcommit_grpc_reconnects_total`
+- Slash guard: `mevcommit_blocks_suppressed_total{reason}` — **paging-level alert**: each increment is a slot deliberately lost to avoid an on-chain slash. Reasons: `missing_committed_txs`, `shutter_not_at_top_of_block`, `wrong_position`.
+
+---
+
 ### Reproducible builds
 
 You only need to set the `SOURCE_DATE_EPOCH` environment variable to ensure that the build is reproducible:
